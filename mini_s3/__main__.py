@@ -121,7 +121,8 @@ def main():
             print(f"  gateway {g}  {info['role']:<8}  ({extra})")
         for n in s["nodes"]:
             state = "up  " if n["alive"] else "DOWN"
-            print(f"  node {n['id']}  {state}  {n['blobs']:>6} blobs  {n['bytes'] / 1e6:8.2f} MB  ({n['for_seconds']:.0f}s)")
+            print(f"  node {n['id']}  {state}  {n['blobs']:>6} blobs  {n['bytes'] / 1e6:8.2f} MB  "
+                  f"({n['for_seconds']:.0f}s)")
         print(f"  objects: {s['objects']}   under-replicated: {s['under_replicated']}   "
               f"lost: {s['lost']}   repairs so far: {s['repairs']}")
     elif a.cmd == "put":

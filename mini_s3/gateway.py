@@ -77,7 +77,8 @@ class Cluster:
         self.health = {n: {"alive": False, "since": time.time(), "blobs": 0, "bytes": 0, "misses": 0,
                            "latency_ms": None}
                        for n in nodes}
-        self.stats = {"repairs": 0, "read_repairs": 0, "read_failovers": 0, "trimmed": 0, "orphans_swept": 0, "under_replicated": 0, "lost": 0,
+        self.stats = {"repairs": 0, "read_repairs": 0, "read_failovers": 0, "trimmed": 0, "orphans_swept": 0,
+                      "under_replicated": 0, "lost": 0,
                       "last_repair_pass": None, "scrub_repairs": 0, "last_scrub": None}
         self.http = None
 
@@ -134,7 +135,7 @@ class Cluster:
         try:
             return await self.raft.propose(cmd)
         except NotLeader as e:
-            raise HTTPException(503, str(e), headers=RETRY_HEADER)
+            raise HTTPException(503, str(e), headers=RETRY_HEADER) from e
 
     # ----- blob I/O on nodes -----
 
@@ -488,10 +489,11 @@ async def put_object(bucket: str, key: str, request: Request):
     checksum = hashlib.sha256(data).hexdigest()
     blob_id = uuid.uuid4().hex
     ok = await asyncio.gather(*(c.put_blob(n, blob_id, data, checksum) for n in targets))
-    written = [n for n, success in zip(targets, ok) if success]
+    written = [n for n, success in zip(targets, ok, strict=True) if success]
     if len(written) < WRITE_QUORUM:
         await asyncio.gather(*(c.delete_blob(n, blob_id) for n in written))
-        raise HTTPException(503, f"Only {len(written)} of {len(targets)} replicas confirmed the write; need {WRITE_QUORUM}")
+        raise HTTPException(503, f"Only {len(written)} of {len(targets)} replicas confirmed the write; "
+                                 f"need {WRITE_QUORUM}")
 
     await c.propose({"op": "put", "bucket": bucket, "key": key, "blob_id": blob_id, "size": len(data),
                      "checksum": checksum, "nodes": written,

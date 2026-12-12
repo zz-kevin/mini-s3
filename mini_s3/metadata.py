@@ -163,7 +163,8 @@ class Metadata:
             if not current:
                 # The object was overwritten or deleted while this copy was being made:
                 # the new copy is already garbage, so queue it for deletion instead.
-                c.execute("INSERT OR IGNORE INTO garbage(blob_id, node_id) VALUES (?, ?)", (cmd["blob_id"], cmd["node"]))
+                c.execute("INSERT OR IGNORE INTO garbage(blob_id, node_id) VALUES (?, ?)",
+                          (cmd["blob_id"], cmd["node"]))
                 return None
             c.execute("INSERT OR IGNORE INTO replicas(blob_id, node_id) VALUES (?, ?)", (cmd["blob_id"], cmd["node"]))
             # A pending delete for this exact copy would now destroy good data; cancel it.

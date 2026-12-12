@@ -1,0 +1,12 @@
+# Lint settings for `ruff check` (run locally and in CI).
+line-length = 120
+target-version = "py311"
+exclude = [".oncall", "data", "results"]
+
+[lint]
+# Pyflakes (F), pycodestyle errors and warnings (E, W), common bug patterns (B).
+select = ["E", "F", "W", "B"]
+
+[lint.per-file-ignores]
+# The chaos report builds long f-strings and uses one-line lambdas as small formatters.
+"mini_s3/chaos.py" = ["E501", "E731"]

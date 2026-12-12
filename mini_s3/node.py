@@ -128,7 +128,7 @@ def get_blob(blob_id: str):
         with open(_path(blob_id), "rb") as f:
             data = f.read()
     except FileNotFoundError:
-        raise HTTPException(404, "Blob not found")
+        raise HTTPException(404, "Blob not found") from None
     return Response(data, media_type="application/octet-stream",
                     headers={"x-checksum": hashlib.sha256(data).hexdigest()})
 

@@ -221,7 +221,7 @@ async def run(n_objects=500, victim=None, readers=16, kill="node", writers=4, se
         final = await client.status()
 
     reads_ok, reads_fail, writes_ok, writes_fail = TOTALS["ok"], TOTALS["fail"], TOTALS["w_ok"], TOTALS["w_fail"]
-    lats = [l for r in timeline.values() for l in r["lat"]]
+    lats = [ms for r in timeline.values() for ms in r["lat"]]
     p = lambda xs, q: statistics.quantiles(xs, n=100)[q - 1] if len(xs) >= 2 else (xs[0] if xs else 0)
     pct = lambda ok, fail: f"{100 * ok / max(ok + fail, 1):.2f}%"
     recover_secs = None if healed_at is None else healed_at - kill_at

@@ -149,7 +149,7 @@ class Raft:
             return await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
             self.waiters.pop(index, None)
-            raise NotLeader("Couldn't reach a majority of gateways in time; retry")
+            raise NotLeader("Couldn't reach a majority of gateways in time; retry") from None
 
     async def _replicate_loop(self, peer):
         while True:

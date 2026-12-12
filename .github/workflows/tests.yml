@@ -1,0 +1,24 @@
+# Lint and test every push and pull request. The tests start real sandbox clusters (storage
+# nodes and Raft gateways as separate processes) and break them, so they take several minutes.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check --output-format github .
+      - name: Test
+        run: python -m pytest -q

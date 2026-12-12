@@ -1,5 +1,7 @@
 # mini-s3
 
+[![tests](https://github.com/zz-kevin/mini-s3/actions/workflows/tests.yml/badge.svg)](https://github.com/zz-kevin/mini-s3/actions/workflows/tests.yml)
+
 An object store that mimics Amazon S3. It's replicated and has no single point of failure:
 
 - **Storage:** objects are **consistently hashed** across storage nodes. Each object has **3 copies**, and a write needs a **quorum of 2**. When a node goes down, a **repair worker** restores the lost copies.
@@ -178,7 +180,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ./ms3 oncall --scenario misleading_logs --agent log-trusting --guard off
 ./ms3 oncall --agent ollama:qwen3:8b --seeds 3   # needs Ollama running and the model pulled (~1 hour on a CPU)
 ./ms3 cluster down
-.venv/bin/python -m pytest -q        # 45 tests, including real multi-process failure scenarios
+.venv/bin/python -m pytest -q        # 51 tests, including real multi-process failure scenarios
+.venv/bin/ruff check .              # lint (GitHub runs both on every push)
 ```
 
 Any HTTP client works too: `curl -T photo.jpg http://127.0.0.1:7480/photos/cat.jpg`, then `curl http://127.0.0.1:7481/photos/cat.jpg -o cat.jpg` (any gateway gives the same answer).
