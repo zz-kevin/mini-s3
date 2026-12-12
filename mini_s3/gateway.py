@@ -38,6 +38,10 @@ STATIC = os.path.join(os.path.dirname(__file__), "static")
 # but before committing the object) are deleted once they're this old.
 ORPHAN_GRACE = float(os.environ.get("ORPHAN_GRACE", "120"))
 ORPHAN_INTERVAL = float(os.environ.get("ORPHAN_INTERVAL", "30"))
+# How often the leader reads every copy on every node and rewrites the bad ones (0 = never;
+# POST /_scrub still runs one on demand). Nothing else notices a copy that rots or vanishes
+# on disk: the metadata keeps counting it, and reads only fix the copies they happen to touch.
+SCRUB_INTERVAL = float(os.environ.get("SCRUB_INTERVAL", "600"))
 # Tells clients a 503 is about leadership (an election, a forwarding hop) and is worth retrying.
 RETRY_HEADER = {"x-ms3-retry": "leader"}
 
@@ -70,10 +74,11 @@ class Cluster:
         self.health_checked_term = -1  # the term in which this gateway last finished probing the nodes
         self.health_lock = asyncio.Lock()
         self.ring = HashRing(nodes)
-        self.health = {n: {"alive": False, "since": time.time(), "blobs": 0, "bytes": 0, "misses": 0}
+        self.health = {n: {"alive": False, "since": time.time(), "blobs": 0, "bytes": 0, "misses": 0,
+                           "latency_ms": None}
                        for n in nodes}
         self.stats = {"repairs": 0, "read_repairs": 0, "read_failovers": 0, "trimmed": 0, "orphans_swept": 0, "under_replicated": 0, "lost": 0,
-                      "last_repair_pass": None}
+                      "last_repair_pass": None, "scrub_repairs": 0, "last_scrub": None}
         self.http = None
 
     def alive(self):
@@ -81,19 +86,22 @@ class Cluster:
 
     async def check_health(self):
         async def probe(node_id, url):
+            started = time.monotonic()
             try:
                 async with self.http.get(f"{url}/health", timeout=_timeout(0.5)) as r:
                     r.raise_for_status()
-                    return node_id, await r.json()
+                    info = await r.json()
             except NODE_ERRORS:
                 return node_id, None
+            info["latency_ms"] = round((time.monotonic() - started) * 1000, 1)
+            return node_id, info
 
         term = self.raft.term
         for node_id, info in await asyncio.gather(*(probe(n, u) for n, u in self.nodes.items())):
             h = self.health[node_id]
             if info:
                 h["misses"] = 0
-                h["blobs"], h["bytes"] = info["blobs"], info["bytes"]
+                h["blobs"], h["bytes"], h["latency_ms"] = info["blobs"], info["bytes"], info["latency_ms"]
                 if not h["alive"]:
                     h["alive"], h["since"] = True, time.time()
             else:
@@ -247,6 +255,58 @@ class Cluster:
                 return blob_id, target
         return None
 
+    async def scrub(self, repair=False, only=None):
+        """Read every tracked copy on every live node (or just `only`) and compare it with its
+        checksum. With repair, rewrite each missing or corrupt copy from a good one elsewhere.
+
+        Returns, per node: copies checked, missing and corrupt counts with a few example keys,
+        and how many were repaired. A node that doesn't answer is reported as unreachable.
+        """
+        # Read every live node even when checking one: the good copies to repair from are elsewhere.
+        nodes = [n for n in self.nodes if n in self.alive()]
+
+        async def listing(node_id):
+            try:
+                async with self.http.get(f"{self.nodes[node_id]}/scrub", timeout=_timeout(30)) as r:
+                    r.raise_for_status()
+                    return node_id, await r.json()
+            except NODE_ERRORS:
+                return node_id, None
+
+        disks = {n: d for n, d in await asyncio.gather(*(listing(n) for n in nodes)) if d is not None}
+        checked = [n for n in nodes if only is None or n == only]
+        report = {n: {"unreachable": True} for n in checked if n not in disks}
+        for n in checked:
+            if n in disks:
+                report[n] = {"checked": 0, "missing": 0, "corrupt": 0, "repaired": 0, "examples": []}
+        jobs = []
+        for blob_id, p in self.meta.placements().items():
+            good = [n for n in p["nodes"] if disks.get(n, {}).get(blob_id) == p["checksum"]]
+            for n in p["nodes"]:
+                if n not in disks or n not in checked:
+                    continue
+                r = report[n]
+                r["checked"] += 1
+                found = disks[n].get(blob_id)
+                if found == p["checksum"]:
+                    continue
+                r["missing" if found is None else "corrupt"] += 1
+                if len(r["examples"]) < 3:
+                    r["examples"].append(f"{p['bucket']}/{p['key']} ({'missing' if found is None else 'corrupt'})")
+                # Only from copies verified on disk just now; _copy re-checks the bytes it reads.
+                if repair and good:
+                    jobs.append(self._copy(blob_id, p["checksum"], good, n))
+        for result in await asyncio.gather(*jobs):
+            if result:
+                report[result[1]]["repaired"] += 1
+                self.stats["scrub_repairs"] += 1
+        self.stats["last_scrub"] = time.time()
+        return report
+
+    async def scrub_if_leader(self):
+        if self.raft.role == "leader" and self.raft.lease_valid():
+            await self.scrub(repair=True)
+
     async def sweep_orphans(self):
         """Delete copies no metadata refers to, once they're older than ORPHAN_GRACE."""
         if self.raft.role != "leader" or not self.raft.lease_valid():
@@ -291,6 +351,12 @@ async def lifespan(app):
             asyncio.create_task(_loop(REPAIR_INTERVAL, cluster.repair_once)),
             asyncio.create_task(_loop(ORPHAN_INTERVAL, cluster.sweep_orphans)),
         ]
+        if SCRUB_INTERVAL > 0:
+            # Wait a full interval first: right after startup there's nothing worth checking.
+            async def scrub_loop():
+                await asyncio.sleep(SCRUB_INTERVAL)
+                await _loop(SCRUB_INTERVAL, cluster.scrub_if_leader)
+            tasks.append(asyncio.create_task(scrub_loop()))
         yield
         for t in tasks:
             t.cancel()
@@ -390,6 +456,17 @@ async def placements(request: Request):
     await _leader_for_reads(c)
     return [{"key": f"{p['bucket']}/{p['key']}", "blob_id": blob_id, "checksum": p["checksum"],
              "nodes": sorted(p["nodes"])} for blob_id, p in c.meta.placements().items()]
+
+
+@app.post("/_scrub")
+async def scrub(request: Request, repair: bool = False, node: str | None = None):
+    """Check every copy on disk against its checksum; with repair=true, rewrite the bad ones."""
+    c = _cluster(request)
+    await _leader_for_reads(c)
+    if node is not None and node not in c.nodes:
+        raise HTTPException(404, f"No storage node {node!r}")
+    await c.fresh_health()
+    return await c.scrub(repair=repair, only=node)
 
 
 @app.put("/{bucket}/{key:path}", status_code=201)

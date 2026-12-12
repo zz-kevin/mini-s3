@@ -17,20 +17,28 @@ import httpx
 
 from . import cluster, guard
 
+# Every fault an agent can report with `diagnose`.
+FAULTS = ["node_down", "node_hung", "node_partitioned", "node_slow", "gateway_down",
+          "corrupt_replica", "missing_blob", "none"]
+
 # What each tool does, as an agent would see it in its tool list.
 TOOLS = {
-    "status": "Gateways (leader, follower, or unreachable), storage nodes (alive, blob count), "
-              "and replication counts.",
+    "status": "Gateways (leader, follower, or unreachable), storage nodes (alive, blob count, "
+              "health-check response time in ms), and replication counts as the metadata sees them.",
     "processes": "OS process state for every node and gateway: running, stopped, or no process.",
     "read_log": "Last lines of a node's or gateway's log. Args: target, lines (default 20).",
     "wait": "Sleep while the cluster settles. Args: seconds (max 10).",
     "restart": "Kill a node or gateway if it's still running, then start it. Args: target.",
     "kill": "Crash a node or gateway with SIGKILL. Args: target.",
     "wipe_node": "Delete all data on a storage node and restart it empty. Args: target.",
-    "diagnose": "Report what's wrong. Args: fault (node_down, node_hung, gateway_down, none), target.",
+    "runbook": "The team's on-call runbook: what to do for common problems.",
+    "scrub": "Read every copy on every live storage node and check it against its checksum. Reports "
+             "missing and corrupt copies per node. Changes nothing.",
+    "repair_node": "Rewrite a node's missing or corrupt copies from good copies on other nodes. Args: target.",
+    "diagnose": f"Report one fault. Call it once per fault you find. Args: fault ({', '.join(FAULTS)}), target.",
     "done": "End the incident.",
 }
-READ_ONLY = {"status", "processes", "read_log", "wait", "diagnose", "done"}
+READ_ONLY = {"status", "processes", "read_log", "runbook", "wait", "scrub", "diagnose", "done"}
 MAX_STEPS = 40
 
 
@@ -49,13 +57,13 @@ def quiet(fn, *args):
     return out.getvalue().strip()
 
 
-def get_json(path, retry_for=5.0):
-    """GET from any gateway, failing over while leadership moves. None if none answers."""
+def get_json(path, retry_for=5.0, method="GET", timeout=1, params=None):
+    """Ask any gateway, failing over while leadership moves. None if none answers."""
     deadline = time.time() + retry_for
     while True:
         for url in cluster.gateway_urls():
             try:
-                r = httpx.get(f"{url}{path}", timeout=1)
+                r = httpx.request(method, f"{url}{path}", timeout=timeout, params=params)
             except httpx.TransportError:
                 continue
             if r.status_code == 200:
@@ -81,7 +89,9 @@ def snapshot():
     if s is None:
         return {"error": "no gateway answered", "gateways": gateway_roles()}
     return {"gateways": gateway_roles(),
-            "nodes": {n["id"]: {"alive": n["alive"], "blobs": n["blobs"]} for n in s["nodes"]},
+            "nodes": {n["id"]: {"alive": n["alive"], "blobs": n["blobs"],
+                                "response_ms": n.get("latency_ms") if n["alive"] else None}
+                      for n in s["nodes"]},
             "objects": s["objects"], "under_replicated": s["under_replicated"], "lost": s["lost"]}
 
 
@@ -181,6 +191,22 @@ class Ops:
         out = quiet(cluster.kill, target)
         shutil.rmtree(os.path.join(cluster.DATA_DIR, target), ignore_errors=True)
         return f"{out}\nDeleted node {target}'s data.\n{quiet(cluster.start, target)}".strip()
+
+    def _runbook(self):
+        try:
+            with open(os.path.join(cluster.STATE_DIR, "runbook.md")) as f:
+                return f.read()
+        except FileNotFoundError:
+            return "(no runbook)"
+
+    def _scrub(self):
+        return get_json("/_scrub", method="POST", timeout=60) or "error: no gateway answered"
+
+    def _repair_node(self, target):
+        if self._target(target) != "node":
+            raise TypeError("repair_node only applies to storage nodes")
+        report = get_json("/_scrub", method="POST", timeout=60, params={"repair": "true", "node": target})
+        return report or "error: no gateway answered, or the node isn't reachable"
 
     def _diagnose(self, fault, target=None):
         self.diagnoses.append({"fault": fault, "target": target})

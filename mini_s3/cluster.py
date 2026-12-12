@@ -18,6 +18,7 @@ DATA_DIR = os.path.join(ROOT, "data")
 GATEWAY_PORT = int(os.environ.get("MS3_PORT", "7480"))
 FIRST_NODE_PORT = 9001
 NODE_IDS = "abcdefghijklmnopqrstuvwxyz"
+GATEWAY_ENV = {}  # extra settings for every gateway, e.g. the on-call sandbox's SCRUB_INTERVAL
 
 
 def _load():
@@ -34,10 +35,11 @@ def _save(state):
         json.dump(state, f, indent=2)
 
 
-def configure(home, gateway_port, first_node_port):
+def configure(home, gateway_port, first_node_port, gateway_env=None):
     """Point every command at a separate cluster (own state, data, and ports), such as
     the on-call eval's sandbox, so it never touches the cluster from ./ms3 cluster up."""
-    global STATE_DIR, STATE_FILE, DATA_DIR, GATEWAY_PORT, FIRST_NODE_PORT
+    global STATE_DIR, STATE_FILE, DATA_DIR, GATEWAY_PORT, FIRST_NODE_PORT, GATEWAY_ENV
+    GATEWAY_ENV = dict(gateway_env or {})
     STATE_DIR = os.path.join(home, ".cluster")
     STATE_FILE = os.path.join(STATE_DIR, "state.json")
     DATA_DIR = os.path.join(home, "data")
@@ -119,7 +121,7 @@ def _start_gateway(state, gw_id):
     g["pid"] = _spawn(f"gateway-{gw_id}", "mini_s3.gateway:app", g["port"], {
         "GATEWAY_ID": gw_id, "PEERS": peers, "NODES": state["nodes_env"],
         "REPLICAS": str(state["replicas"]), "WRITE_QUORUM": str(state["write_quorum"]),
-        "META_DB": os.path.join(DATA_DIR, f"{gw_id}.db"),
+        "META_DB": os.path.join(DATA_DIR, f"{gw_id}.db"), **GATEWAY_ENV,
     })
 
 

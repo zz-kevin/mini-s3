@@ -3,9 +3,11 @@
 Run: NODE_ID=a DATA_DIR=data/a uvicorn mini_s3.node:app --port 9001
 """
 
+import asyncio
 import hashlib
 import os
 import re
+import signal
 import tempfile
 import time
 
@@ -18,6 +20,32 @@ BLOB_ID = re.compile(r"^[0-9a-f]{32}$")
 
 os.makedirs(DATA_DIR, exist_ok=True)
 app = FastAPI(title=f"mini-s3 node {NODE_ID}")
+
+# Fault switches for the on-call eval, flipped with signals so a fault lives exactly as long
+# as this process does (a restart clears it):
+#   SIGUSR1: slow. Every request waits SLOW_SECONDS first, like a node on a failing disk.
+#   SIGUSR2: unreachable. Requests hang until the caller gives up, like a network partition:
+#            the process keeps running, but nothing gets through.
+SLOW_SECONDS, UNREACHABLE_SECONDS = 0.3, 3600
+_delay = 0.0
+
+
+def _set_delay(seconds):
+    def handler(signum, frame):
+        global _delay
+        _delay = seconds
+    return handler
+
+
+signal.signal(signal.SIGUSR1, _set_delay(SLOW_SECONDS))
+signal.signal(signal.SIGUSR2, _set_delay(UNREACHABLE_SECONDS))
+
+
+@app.middleware("http")
+async def injected_delay(request: Request, call_next):
+    if _delay:
+        await asyncio.sleep(_delay)
+    return await call_next(request)
 
 
 def _path(blob_id):
@@ -50,6 +78,22 @@ def list_blobs():
             if BLOB_ID.match(e.name):
                 try:
                     out.append({"id": e.name, "age": round(now - e.stat().st_mtime, 1)})
+                except FileNotFoundError:
+                    continue
+    return out
+
+
+@app.get("/scrub")
+def scrub():
+    """Read every blob on disk and return its SHA-256, so the gateway can check each copy
+    against the checksum in its metadata. Reads everything, so it's slow on a big node."""
+    out = {}
+    with os.scandir(DATA_DIR) as entries:
+        for e in entries:
+            if BLOB_ID.match(e.name):
+                try:
+                    with open(e.path, "rb") as f:
+                        out[e.name] = hashlib.sha256(f.read()).hexdigest()
                 except FileNotFoundError:
                     continue
     return out

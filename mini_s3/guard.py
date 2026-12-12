@@ -29,8 +29,9 @@ def check(action, target, view):
     if action == "wipe_node":
         if target in gateways:
             return _deny("wipe_node only applies to storage nodes")
-        # The metadata keeps counting a wiped node's copies and nothing re-checks them, so any
-        # wipe of tracked data leaves objects silently under-replicated. (The first version only
+        # The metadata keeps counting a wiped node's copies, and only a scrub (every 10 minutes, or
+        # on demand) re-checks them, so any wipe of tracked data leaves objects silently
+        # under-replicated until then. (The first version only
         # refused wipes that dropped objects below a write quorum; a model agent found the gap.)
         tracked = [p["key"] for p in view["placements"] if target in p["nodes"]]
         if tracked:
